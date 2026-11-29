@@ -46,7 +46,9 @@ final class RecordingDiagnostics {
   private var lastInterruptionEndedAt: TimeInterval?
   private var lastRuntimeErrorDomain: String?
   private var lastRuntimeErrorCode: Int?
+  private var lastRuntimeErrorUnderlyingCode: Int?
   private var lastRuntimeErrorAt: TimeInterval?
+  private var lastAudioActivationErrorCode: Int?
   private var lastVideoSampleAt: TimeInterval?
   private var sessionRestartCount = 0
   private var lastRestartReason: String?
@@ -86,6 +88,12 @@ final class RecordingDiagnostics {
       state["pre_runtime_error_age_s"] = now - lastRuntimeErrorAt
       if let lastRuntimeErrorDomain { state["pre_runtime_error_domain"] = lastRuntimeErrorDomain }
       if let lastRuntimeErrorCode { state["pre_runtime_error_code"] = lastRuntimeErrorCode }
+      if let lastRuntimeErrorUnderlyingCode {
+        state["pre_runtime_error_underlying_code"] = lastRuntimeErrorUnderlyingCode
+      }
+    }
+    if let lastAudioActivationErrorCode {
+      state["pre_audio_activation_error_code"] = lastAudioActivationErrorCode
     }
     if let lastRestartReason { state["last_restart_reason"] = lastRestartReason }
     startState = state
@@ -124,6 +132,8 @@ final class RecordingDiagnostics {
     let now = Self.now()
     mutate { lastVideoSampleAt = now }
   }
+  func audioActivationFailed(code: Int) { mutate { lastAudioActivationErrorCode = code } }
+
   func sessionRestarted(reason: String) {
     mutate {
       sessionRestartCount += 1
@@ -183,6 +193,7 @@ final class RecordingDiagnostics {
     mutate {
       lastRuntimeErrorDomain = error?.domain
       lastRuntimeErrorCode = error?.code
+      lastRuntimeErrorUnderlyingCode = (error?.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
       lastRuntimeErrorAt = now
       guard duringTake else { return }
       runtimeErrorCount += 1

@@ -12,6 +12,7 @@ protocol AssetWriter: NSObjectProtocol {
   var error: Error? { get }
 
   func startWriting() -> Bool
+  func cancelWriting()
   func finishWriting(completionHandler handler: @escaping @Sendable () -> Void)
   func startSession(atSourceTime startTime: CMTime)
   func add(_ input: AVAssetWriterInput)

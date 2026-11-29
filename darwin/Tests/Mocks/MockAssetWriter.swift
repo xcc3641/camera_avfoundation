@@ -23,6 +23,8 @@ final class MockAssetWriter: NSObject, AssetWriter {
     return startWritingStub?() ?? true
   }
 
+  func cancelWriting() {}
+
   func finishWriting(completionHandler handler: @escaping () -> Void) {
     finishWritingStub?(handler)
   }

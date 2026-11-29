@@ -646,12 +646,49 @@ final class DefaultCamera: NSObject, Camera {
     guard mediaSettings.enableAudio else { return nil }
     if audioCaptureSession.isInterrupted { return "audio_session_interrupted" }
     if !audioCaptureSession.isRunning, sessionsWanted {
+      // COCOCUT-5 (2.7.1): a bare restart came up and died with -11800 a few ms
+      // later, take after take. The category is only upgraded on the first mic
+      // attach and nobody ever activates the app session, so anything that
+      // downgraded it (just_audio's default `.playback`) or left it inactive
+      // keeps the mic dead. Own both before restarting.
+      if let code = DefaultCamera.activateAppAudioSession() {
+        recordingDiagnostics.audioActivationFailed(code: code)
+      }
       audioCaptureSession.startRunning()
       if audioCaptureSession.isRunning {
         recordingDiagnostics.sessionRestarted(reason: "record_start_audio")
       }
     }
     return audioCaptureSession.isRunning ? nil : "audio_session_not_running"
+  }
+
+  /// Same category and options as the lazy upgrade in
+  /// `setUpCaptureSessionForAudioIfNeeded` (union, never a downgrade), then
+  /// activate. Returns the error code when activation fails (another app holds
+  /// the mic with higher priority, call in progress).
+  private static func activateAppAudioSession() -> Int? {
+    upgradeAudioSessionCategory(
+      requestedCategory: .playAndRecord,
+      options: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay])
+    do {
+      try AVAudioSession.sharedInstance().setActive(true)
+      return nil
+    } catch let error as NSError {
+      NSLog("[camera_avfoundation] audio session activation failed: %@", error)
+      return error.code
+    }
+  }
+
+  /// The guards run before the writer exists; a session restarted there can
+  /// still die (runtime error) while the writer is being set up. Checked again
+  /// right before the take goes live, so it is refused instead of recorded as
+  /// a 0-byte file.
+  private func sourceStoppedDuringSetupReason() -> String? {
+    if !videoCaptureSession.isRunning { return "video_session_stopped_at_start" }
+    if mediaSettings.enableAudio, !audioCaptureSession.isRunning {
+      return "audio_session_stopped_at_start"
+    }
+    return nil
   }
 
   /// Refuses the take before any file exists: diagnostics without writer
@@ -738,6 +775,14 @@ final class DefaultCamera: NSObject, Camera {
             code: "IOError",
             message: "AVAssetWriter failed to start writing",
             details: videoWriter?.error?.localizedDescription)))
+      return
+    }
+    if let reason = sourceStoppedDuringSetupReason() {
+      videoWriter.cancelWriting()
+      self.videoWriter = nil
+      videoRecordingPath = nil
+      try? FileManager.default.removeItem(atPath: path)
+      rejectRecordingStart(reason: reason, completion: completion)
       return
     }
     recordingDiagnostics.reset(

@@ -206,6 +206,8 @@ final class DefaultCamera: NSObject, Camera {
       captureDeviceInputFactory: configuration.captureDeviceInputFactory)
 
     super.init()
+    // Start caching UIKit state now so the first refusal already has it.
+    _ = RefusalEnvironment.shared
 
     captureVideoOutput.setSampleBufferDelegate(self, queue: captureSessionQueue)
 
@@ -705,7 +707,9 @@ final class DefaultCamera: NSObject, Camera {
       audioSessionRunning: audioCaptureSession.isRunning,
       videoSessionInterrupted: videoCaptureSession.isInterrupted,
       audioSessionInterrupted: audioCaptureSession.isInterrupted)
-    postRecordingDiagnostics(includeWriter: false, extra: ["start_rejected": reason])
+    var extra = RefusalEnvironment.shared.snapshot()
+    extra["start_rejected"] = reason
+    postRecordingDiagnostics(includeWriter: false, extra: extra)
     completion(
       .failure(
         PigeonError(

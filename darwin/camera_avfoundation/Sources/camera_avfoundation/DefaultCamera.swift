@@ -431,20 +431,15 @@ final class DefaultCamera: NSObject, Camera {
       // Setup the audio output.
       let audioOutput = AVCaptureAudioDataOutput()
 
-      let block = {
-        // Set up options implicit to AVAudioSessionCategoryPlayback to avoid conflicts with other
-        // plugins like video_player.
-        DefaultCamera.upgradeAudioSessionCategory(
-          requestedCategory: .playAndRecord,
-          options: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
-        )
-      }
-
-      if !Thread.isMainThread {
-        DispatchQueue.main.sync(execute: block)
-      } else {
-        block()
-      }
+      // Set up options implicit to AVAudioSessionCategoryPlayback to avoid conflicts with other
+      // plugins like video_player.
+      // Fork(xcc3641): runs on the caller's queue (captureSessionQueue), not main.sync.
+      // setCategory is a synchronous IPC to the audio server that can take seconds while it
+      // reconfigures I/O (Bluetooth HFP); waiting on main was the COCOCUT-23 app hang.
+      DefaultCamera.upgradeAudioSessionCategory(
+        requestedCategory: .playAndRecord,
+        options: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
+      )
 
       if audioCaptureSession.canAddInput(audioInput) {
         audioCaptureSession.addInput(audioInput)
@@ -464,7 +459,9 @@ final class DefaultCamera: NSObject, Camera {
   }
 
   // This function, although slightly modified, is also in video_player_avfoundation (in ObjC).
-  // Both need to do the same thing and run on the same thread (for example main thread).
+  // Both need to do the same thing. Fork(xcc3641): this copy runs on captureSessionQueue, so an
+  // exactly simultaneous video_player upgrade (main) could drop ours; a mic that dies from that
+  // is re-upgraded by `activateAppAudioSession` in the record-start guard.
   // Configure application wide audio session manually to prevent overwriting flag
   // MixWithOthers by capture session.
   // Only change category if it is considered an upgrade which means it can only enable

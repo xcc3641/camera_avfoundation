@@ -679,8 +679,13 @@ final class DefaultCamera: NSObject, Camera {
   /// The guards run before the writer exists; a session restarted there can
   /// still die (runtime error) while the writer is being set up. Checked again
   /// right before the take goes live, so it is refused instead of recorded as
-  /// a 0-byte file.
+  /// a 0-byte file. An interruption (backgrounding, another app) is reported as
+  /// such, not as a dead session, so the host does not rebuild the camera for it.
   private func sourceStoppedDuringSetupReason() -> String? {
+    if videoCaptureSession.isInterrupted { return "video_session_interrupted" }
+    if mediaSettings.enableAudio, audioCaptureSession.isInterrupted {
+      return "audio_session_interrupted"
+    }
     if !videoCaptureSession.isRunning { return "video_session_stopped_at_start" }
     if mediaSettings.enableAudio, !audioCaptureSession.isRunning {
       return "audio_session_stopped_at_start"

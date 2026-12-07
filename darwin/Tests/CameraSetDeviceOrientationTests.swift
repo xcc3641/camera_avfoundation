@@ -36,19 +36,9 @@ struct CameraSetDeviceOrientationTests {
     _ handler: @escaping (AVCaptureVideoOrientation) -> Void
   ) {
     connection.setVideoOrientationStub = handler
+    // Absolute angles depend on the sensor mount (iPhone 17 front camera).
     connection.setVideoRotationAngleStub = { angle in
-      switch angle {
-      case 0:
-        handler(.landscapeRight)
-      case 90:
-        handler(.portrait)
-      case 180:
-        handler(.landscapeLeft)
-      case 270:
-        handler(.portraitUpsideDown)
-      default:
-        Issue.record("Unexpected video rotation angle: \(angle)")
-      }
+      Issue.record("Unexpected video rotation angle: \(angle)")
     }
   }
 
@@ -62,8 +52,9 @@ struct CameraSetDeviceOrientationTests {
     camera.deviceOrientation = .landscapeLeft
 
     // Device orientation is flipped compared to video orientation. When UIDeviceOrientation
-    // is landscape left the video orientation should be landscape right.
-    #expect(setVideoOrientations == [.landscapeRight, .landscapeRight])
+    // is landscape left the video orientation should be landscape right. The
+    // video connection stays pinned to portrait (fork).
+    #expect(setVideoOrientations == [.landscapeRight, .portrait])
   }
 
   @Test
@@ -79,7 +70,7 @@ struct CameraSetDeviceOrientationTests {
 
     camera.deviceOrientation = .landscapeLeft
 
-    #expect(setVideoOrientations == [.portraitUpsideDown, .portraitUpsideDown])
+    #expect(setVideoOrientations == [.portraitUpsideDown, .portrait])
   }
 
   @Test func setDeviceOrientation_doesNotSetOrientations_ifRecordingIsInProgress() {
@@ -138,7 +129,7 @@ struct CameraSetDeviceOrientationTests {
 
     camera.deviceOrientation = deviceOrientation
 
-    #expect(setVideoOrientations == [expectedVideoOrientation, expectedVideoOrientation])
+    #expect(setVideoOrientations == [expectedVideoOrientation, .portrait])
   }
 
   @Test func unlockCaptureOrientation_restoresDeviceOrientation() {
@@ -153,6 +144,6 @@ struct CameraSetDeviceOrientationTests {
 
     camera.unlockCaptureOrientation()
 
-    #expect(setVideoOrientations == [.landscapeRight, .landscapeRight])
+    #expect(setVideoOrientations == [.landscapeRight, .portrait])
   }
 }

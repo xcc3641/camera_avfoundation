@@ -1109,31 +1109,14 @@ final class DefaultCamera: NSObject, Camera {
   ) {
     guard let connection = captureOutput.connection(with: .video) else { return }
 
-    if #available(iOS 17.0, *) {
-      let angle = videoRotationAngle(forDeviceOrientation: orientation)
-      if connection.isVideoRotationAngleSupported(angle) {
-        connection.videoRotationAngle = angle
-      }
-    } else if connection.isVideoOrientationSupported {
+    // Fork(xcc3641): videoOrientation, not videoRotationAngle. The angle is
+    // relative to the sensor mount, and the iPhone 17 Center Stage front camera
+    // is mounted 90° off older front cameras: a hard-coded 90 there yields
+    // landscape buffers. videoOrientation names the result (portrait), which
+    // AVFoundation resolves per device; on other cameras it maps to the same
+    // angles the 0.11 table did.
+    if connection.isVideoOrientationSupported {
       connection.videoOrientation = videoOrientation(forDeviceOrientation: orientation)
-    }
-  }
-
-  /// Matches the `AVCaptureVideoOrientation` mapping.
-  private func videoRotationAngle(forDeviceOrientation deviceOrientation: UIDeviceOrientation)
-    -> CGFloat
-  {
-    switch deviceOrientation {
-    case .portrait:
-      return 90
-    case .landscapeLeft:
-      return 0
-    case .landscapeRight:
-      return 180
-    case .portraitUpsideDown:
-      return 270
-    default:
-      return 90
     }
   }
 
@@ -1544,16 +1527,11 @@ final class DefaultCamera: NSObject, Camera {
       return
     }
 
-    // Keep the same orientation the old connections had.
-    if let oldConnection = oldConnection {
-      if #available(iOS 17.0, *) {
-        let angle = oldConnection.videoRotationAngle
-        if newConnection.isVideoRotationAngleSupported(angle) {
-          newConnection.videoRotationAngle = angle
-        }
-      } else if newConnection.isVideoOrientationSupported {
-        newConnection.videoOrientation = oldConnection.videoOrientation
-      }
+    // Keep the same orientation the old connections had. Fork(xcc3641): copy
+    // the orientation, not the angle — angles are per sensor mount and differ
+    // between cameras (see updateOrientation).
+    if let oldConnection = oldConnection, newConnection.isVideoOrientationSupported {
+      newConnection.videoOrientation = oldConnection.videoOrientation
     }
 
     // Add the new connections to the session.

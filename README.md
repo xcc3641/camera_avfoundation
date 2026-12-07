@@ -34,6 +34,18 @@ By default, files saved within the application sandbox are private. If you want 
 
 Patched copy of `camera_avfoundation` used by CocoCut (flutter_yige).
 
+> ⚠️ **Orientation regression watch (iPhone 17 front camera).** Any change to
+> orientation / rotation / format code in `DefaultCamera.swift` must be
+> re-tested on an iPhone 17 Pro front camera (viewfinder upright and not
+> squashed, portrait take is 1080x1920 with no rotation tag) before it ships.
+> Connections are pinned with `videoOrientation`, never an absolute
+> `videoRotationAngle`: angles are relative to the sensor mount, and the
+> iPhone 17 Center Stage front camera is mounted 90° off older front cameras
+> (https://developer.apple.com/forums/thread/825928). A hard-coded 90 there
+> produced landscape buffers — sideways, squashed preview (CocoCut 2.7.3–2.8.0).
+> `OrientationProbe.swift` posts `CameraAVFoundationOrientationProbe` on each
+> connection's first frame (`mismatch` = pinned portrait but width > height).
+
 **Why:** upstream routes both the Flutter preview texture and the recording
 sample buffers through one `AVCaptureVideoDataOutput`, and
 `lockCaptureOrientation` rotates that shared connection's pixels. Hold the

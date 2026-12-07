@@ -3,7 +3,6 @@
 // found in the LICENSE file.
 
 import AVFoundation
-import CallKit
 import UIKit
 
 /// Fork(xcc3641): what the app, scene and audio session looked like when a take
@@ -17,7 +16,11 @@ final class RefusalEnvironment {
   private let lock = NSLock()
   private var uiState: [String: Any] = [:]
   private var uiStateAt: CFAbsoluteTime?
-  private let callObserver = CXCallObserver()
+  /// A system audio interruption (reason `.default`, which is what a phone or
+  /// VoIP call raises) has begun and not yet ended. Stands in for CallKit's
+  /// `CXCallObserver`, which the app must not link (CallKit is off-limits in
+  /// the China mainland storefront).
+  private var systemInterruptionActive = false
 
   private init() {
     let names: [Notification.Name] = [
@@ -34,6 +37,9 @@ final class RefusalEnvironment {
         forName: name, object: nil, queue: .main
       ) { [weak self] _ in self?.refreshUIState() }
     }
+    NotificationCenter.default.addObserver(
+      forName: AVAudioSession.interruptionNotification, object: nil, queue: nil
+    ) { [weak self] note in self?.recordInterruption(note) }
     if Thread.isMainThread {
       refreshUIState()
     } else {
@@ -42,7 +48,7 @@ final class RefusalEnvironment {
   }
 
   /// Safe from any queue. UIKit fields are the last cached values, with their
-  /// age; audio and call fields are read live.
+  /// age; audio fields are read live, the call flag is the last interruption seen.
   func snapshot() -> [String: Any] {
     lock.lock()
     var info = uiState
@@ -55,8 +61,29 @@ final class RefusalEnvironment {
     info["env_other_audio_playing"] = session.isOtherAudioPlaying
     info["env_audio_inputs"] = session.currentRoute.inputs
       .map { $0.portType.rawValue }.joined(separator: ",")
-    info["env_call_active"] = callObserver.calls.contains { !$0.hasEnded }
+    lock.lock()
+    info["env_call_active"] = systemInterruptionActive
+    lock.unlock()
     return info
+  }
+
+  private func recordInterruption(_ note: Notification) {
+    guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+      let type = AVAudioSession.InterruptionType(rawValue: raw)
+    else { return }
+    var active = false
+    if type == .began {
+      active = true
+      if #available(iOS 14.5, *),
+        let rawReason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt,
+        let reason = AVAudioSession.InterruptionReason(rawValue: rawReason)
+      {
+        active = reason == .default
+      }
+    }
+    lock.lock()
+    systemInterruptionActive = active
+    lock.unlock()
   }
 
   private func refreshUIState() {

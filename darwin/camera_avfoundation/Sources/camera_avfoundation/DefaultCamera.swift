@@ -105,6 +105,12 @@ final class DefaultCamera: NSObject, Camera {
   private var isRecordingPaused = false
   private var isFirstVideoSample = false
   private var isAudioSetup = false
+  /// Fork(xcc3641): this take records video only: the mic was busy and the
+  /// host granted a silent take (`SilentTakeAllowance`). No audio writer
+  /// input, and the sample gate stops waiting on the audio session.
+  private var recordingWithoutAudio = false
+  /// Fork(xcc3641): last `setActive` failure code while setting up this take.
+  private var takeAudioActivationCode: Int?
   /// Time of the end of the last sample.
   private var lastSampleEndTime = CMTime.invalid
   /// Whether the recording is disconnected.
@@ -208,6 +214,7 @@ final class DefaultCamera: NSObject, Camera {
     super.init()
     // Start caching UIKit state now so the first refusal already has it.
     _ = RefusalEnvironment.shared
+    _ = SilentTakeAllowance.shared
 
     captureVideoOutput.setSampleBufferDelegate(self, queue: captureSessionQueue)
 
@@ -652,13 +659,23 @@ final class DefaultCamera: NSObject, Camera {
       // keeps the mic dead. Own both before restarting.
       if let code = DefaultCamera.activateAppAudioSession() {
         recordingDiagnostics.audioActivationFailed(code: code)
+        takeAudioActivationCode = code
       }
       audioCaptureSession.startRunning()
       if audioCaptureSession.isRunning {
         recordingDiagnostics.sessionRestarted(reason: "record_start_audio")
       }
     }
-    return audioCaptureSession.isRunning ? nil : "audio_session_not_running"
+    return audioCaptureSession.isRunning ? nil : micBusyOr("audio_session_not_running")
+  }
+
+  /// Fork(xcc3641): '!pri' (insufficientPriority) on activation means the
+  /// system gave the mic to a call or another app; the audio session that dies
+  /// after it is a symptom. Named apart so the host can fall back to a silent
+  /// take instead of refusing.
+  private func micBusyOr(_ reason: String) -> String {
+    takeAudioActivationCode == AVAudioSession.ErrorCode.insufficientPriority.rawValue
+      ? "audio_mic_busy" : reason
   }
 
   /// Same category and options as the lazy upgrade in
@@ -685,12 +702,13 @@ final class DefaultCamera: NSObject, Camera {
   /// such, not as a dead session, so the host does not rebuild the camera for it.
   private func sourceStoppedDuringSetupReason() -> String? {
     if videoCaptureSession.isInterrupted { return "video_session_interrupted" }
-    if mediaSettings.enableAudio, audioCaptureSession.isInterrupted {
+    let audio = mediaSettings.enableAudio && !recordingWithoutAudio
+    if audio, audioCaptureSession.isInterrupted {
       return "audio_session_interrupted"
     }
     if !videoCaptureSession.isRunning { return "video_session_stopped_at_start" }
-    if mediaSettings.enableAudio, !audioCaptureSession.isRunning {
-      return "audio_session_stopped_at_start"
+    if audio, !audioCaptureSession.isRunning {
+      return micBusyOr("audio_session_stopped_at_start")
     }
     return nil
   }
@@ -724,16 +742,23 @@ final class DefaultCamera: NSObject, Camera {
   private func setUpVideoRecording(
     videoOutputPath: String?, completion: @escaping (Result<Void, any Error>) -> Void
   ) {
+    takeAudioActivationCode = nil
+    // A granted silent take skips the mic outright: the host only grants one
+    // right after a mic-busy refusal, and a mic that comes up then dies
+    // mid-setup ('!pri' did exactly that) would refuse the take again.
+    recordingWithoutAudio = SilentTakeAllowance.shared.consume() && mediaSettings.enableAudio
     if let reason = videoSourceUnavailableReason() {
       rejectRecordingStart(reason: reason, completion: completion)
       return
     }
-    // Attach the mic first (idempotent; `setupWriter` calls it again as a
-    // no-op), so the audio check below sees the session the take will use.
-    setUpCaptureSessionForAudioIfNeeded()
-    if let reason = audioSourceUnavailableReason() {
-      rejectRecordingStart(reason: reason, completion: completion)
-      return
+    if !recordingWithoutAudio {
+      // Attach the mic first (idempotent; `setupWriter` calls it again as a
+      // no-op), so the audio check below sees the session the take will use.
+      setUpCaptureSessionForAudioIfNeeded()
+      if let reason = audioSourceUnavailableReason() {
+        rejectRecordingStart(reason: reason, completion: completion)
+        return
+      }
     }
 
     let path: String
@@ -836,7 +861,7 @@ final class DefaultCamera: NSObject, Camera {
   }
 
   private func setupWriter(forPath path: String) -> Bool {
-    setUpCaptureSessionForAudioIfNeeded()
+    if !recordingWithoutAudio { setUpCaptureSessionForAudioIfNeeded() }
 
     let videoWriter: AssetWriter
 
@@ -891,7 +916,8 @@ final class DefaultCamera: NSObject, Camera {
     videoWriterInput.transform = videoTransform(forDeviceOrientation: recordingOrientation)
 
     // Add the audio input
-    if mediaSettings.enableAudio {
+    audioWriterInput = nil
+    if mediaSettings.enableAudio && !recordingWithoutAudio {
       var audioChannelLayout = AudioChannelLayout()
       audioChannelLayout.mChannelLayoutTag = kAudioChannelLayoutTag_Mono
 
@@ -984,6 +1010,7 @@ final class DefaultCamera: NSObject, Camera {
       audioSessionRunning: audioCaptureSession.isRunning,
       systemPressure: RecordingDiagnostics.pressureName(
         captureDevice.avDevice.systemPressureState.level))
+    if includeWriter, recordingWithoutAudio { info["silent_take"] = true }
     info.merge(extra) { _, new in new }
     NSLog("[camera_avfoundation] recording diagnostics %@", info.description)
     NotificationCenter.default.post(
@@ -1654,13 +1681,13 @@ final class DefaultCamera: NSObject, Camera {
 
     if isRecording && !isRecordingPaused {
       if output == captureVideoOutput.avOutput { recordingDiagnostics.videoSampleReceived() }
-      if !(videoCaptureSession.isRunning && audioCaptureSession.isRunning) {
+      if !(videoCaptureSession.isRunning && audioLiveOrUnused) {
         recordingDiagnostics.sampleDroppedBecauseSessionStopped()
       }
     }
 
     if isRecording && !isRecordingPaused && videoCaptureSession.isRunning
-      && audioCaptureSession.isRunning
+      && audioLiveOrUnused
     {
       if videoWriter?.status == .failed, let error = videoWriter?.error {
         recordingDiagnostics.sampleDroppedBecauseWriterFailed()
@@ -1741,6 +1768,11 @@ final class DefaultCamera: NSObject, Camera {
         }
       }
     }
+  }
+
+  /// Fork(xcc3641): the write gate's audio half; a silent take has no audio to wait for.
+  private var audioLiveOrUnused: Bool {
+    recordingWithoutAudio || audioCaptureSession.isRunning
   }
 
   private func handleSampleBufferStreaming(_ sampleBuffer: CMSampleBuffer) {

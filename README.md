@@ -99,12 +99,20 @@ never started its session and `finishWriting` "completed" a 0-byte file.
    The call then fails with `PigeonError(code: "CameraVideoSourceUnavailable",
    message: <reason>)` — reason is `video_session_interrupted` /
    `video_session_not_running` / `video_connection_inactive` /
-   `audio_session_interrupted` / `audio_session_not_running`. No file is
-   created. The write gate is deliberately not relaxed (no silent clips). The
+   `audio_session_interrupted` / `audio_session_not_running`, or
+   `audio_mic_busy` when activating the audio session failed with `'!pri'`
+   (the system gave the mic to a call or another app). No file is
+   created. The write gate is only relaxed for a granted silent take (below). The
    `camera` package keeps only code + message, so the reason rides in the
    message. The `*_interrupted` reasons are transient system state (call,
    another app on the camera / mic): CocoCut refuses the take without
    rebuilding the controller; the others rebuild it.
+   Silent take: after a mic-busy refusal the host may post
+   `CameraAVFoundationAllowSilentTake` (userInfo `reply`: an
+   `NSMutableDictionary` the fork marks `accepted = true`). The next
+   `startVideoRecording` within 3 s skips the mic: no audio writer input, the
+   write gate ignores the audio session, and the stop diagnostics carry
+   `silent_take = true`. The file is video-only (no audio track).
 2. Capture sessions are restarted when the system stopped them behind our back,
    on the session queue and only between `start()` and `stop()` (never after
    `close()`): on `interruptionEnded`, any session neither running nor
